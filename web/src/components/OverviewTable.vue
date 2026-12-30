@@ -92,7 +92,7 @@ function enrich(m: MachineInfo): RichRow {
     rx += n.rx_bps ?? 0
     tx += n.tx_bps ?? 0
   }
-  const netSummary = rx + tx >= 1024 ? `↑ ${formatRate(rx)} · ↓ ${formatRate(tx)}` : undefined
+  const netSummary = rx + tx >= 1024 ? `↓ ${formatRate(rx)} · ↑ ${formatRate(tx)}` : undefined
 
   const batteryLabel = s.battery ? `${Math.round(s.battery.percent)}% ${s.battery.state}` : undefined
 

@@ -30,9 +30,13 @@ async function submit() {
   busy.value = true
   try {
     await api.changePassword(current.value, next.value)
+    current.value = ''
+    next.value = ''
+    repeat.value = ''
     done.value = true
   } catch (e) {
     if (e instanceof HttpError && e.status === 401) error.value = 'The current password is wrong.'
+    else if (e instanceof HttpError && e.status === 429) error.value = 'Too many attempts; try again later.'
     else if (e instanceof HttpError && e.status === 400) error.value = e.message
     else error.value = 'Could not reach the hub.'
   } finally {

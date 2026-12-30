@@ -28,10 +28,11 @@ async function submit() {
   error.value = ''
   try {
     await api.login(username.value, password.value)
+    password.value = ''
     store.session = await api.session()
     await loadMachines()
     emit('loggedIn')
-    go(props.next || '#/')
+    go(props.next.startsWith('#/') ? props.next : '#/')
   } catch (e) {
     error.value = loginError(e instanceof HttpError ? e.status : 0)
   } finally {

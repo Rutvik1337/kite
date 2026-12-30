@@ -80,12 +80,16 @@ onUnmounted(() => {
 
 async function logout() {
   menuOpen.value = false
-  await api.logout()
-  stopStream?.()
-  stopStream = null
-  clearAuth()
-  changingPassword.value = false
-  window.location.hash = '/login'
+  try {
+    await api.logout()
+  } catch {
+  } finally {
+    stopStream?.()
+    stopStream = null
+    clearAuth()
+    changingPassword.value = false
+    window.location.hash = '/login'
+  }
 }
 
 function openPasswordModal() {
