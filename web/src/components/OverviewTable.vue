@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AddMachine from './AddMachine.vue'
 import Icon from './Icon.vue'
 import { nowSec } from '../lib/clock'
-import { formatBytes, formatPct } from '../lib/format'
+import { formatBytes, formatPct, formatRate, formatUptime } from '../lib/format'
 import { level, overviewRow, serviceSummary, sortMachines, type OverviewRow } from '../lib/overview'
 import { go, machinePath } from '../lib/router'
 import { store } from '../lib/store'
@@ -11,20 +11,45 @@ import type { MachineInfo } from '../lib/types'
 
 type SortKey = 'name' | 'cpu' | 'ram' | 'gpu' | 'power' | 'disk'
 type StatusFilter = 'all' | 'online' | 'offline'
+type ViewMode = 'auto' | 'cards' | 'table'
 
 interface RichRow extends OverviewRow {
   powerNum?: number
   ramHint?: string
+  cpuHint?: string
+  gpuName?: string
+  diskFree?: string
+  uptime?: string
+  batteryLabel?: string
+  netSummary?: string
   failedServices: number
   hasAlert: boolean
+}
+
+function initialView(): ViewMode {
+  try {
+    const saved = localStorage.getItem('kite.overview.view')
+    if (saved === 'cards' || saved === 'table') return saved
+  } catch {
+  }
+  return 'auto'
 }
 
 const adding = ref(false)
 const query = ref('')
 const statusFilter = ref<StatusFilter>('all')
+const viewPref = ref<ViewMode>(initialView())
 const sortKey = ref<SortKey>('name')
 const sortAsc = ref(true)
 const searchEl = ref<HTMLInputElement>()
+
+function setView(mode: 'cards' | 'table') {
+  viewPref.value = mode
+  try {
+    localStorage.setItem('kite.overview.view', mode)
+  } catch {
+  }
+}
 
 function powerNumeric(m: MachineInfo): number | undefined {
   const s = m.latest
@@ -37,18 +62,50 @@ function powerNumeric(m: MachineInfo): number | undefined {
 
 function enrich(m: MachineInfo): RichRow {
   const base = overviewRow(m, nowSec.value)
-  const mem = m.latest.memory
-  const failedServices = serviceSummary(m.latest.systemd?.services).failed
+  const s = m.latest
+  const mem = s.memory
+  const failedServices = serviceSummary(s.systemd?.services).failed
   const hasAlert =
     m.online &&
     (level(base.cpu) !== 'ok' ||
       level(base.ram) !== 'ok' ||
       level(base.disk?.pct) !== 'ok' ||
       failedServices > 0)
+
+  const cpuParts: string[] = []
+  if (s.cpu?.freq_mhz) cpuParts.push(`${(s.cpu.freq_mhz / 1000).toFixed(2)} GHz`)
+  if (s.cpu?.temp_c !== undefined) cpuParts.push(`${Math.round(s.cpu.temp_c)}°C`)
+  if (s.cpu?.per_core_pct?.length) cpuParts.push(`${s.cpu.per_core_pct.length}c`)
+
+  const g0 = s.gpus?.[0]
+  const gpuName = g0?.name ? g0.name.replace(/\(R\)|\(TM\)/g, '').replace(/\s+/g, ' ').trim() : undefined
+
+  let diskFree: string | undefined
+  if (base.disk) {
+    const match = (s.disks ?? []).find((d) => d.mount === base.disk!.mount)
+    if (match) diskFree = `${formatBytes(Math.max(0, match.total_bytes - match.used_bytes))} free`
+  }
+
+  let rx = 0
+  let tx = 0
+  for (const n of s.net ?? []) {
+    rx += n.rx_bps ?? 0
+    tx += n.tx_bps ?? 0
+  }
+  const netSummary = rx + tx >= 1024 ? `↑ ${formatRate(rx)} · ↓ ${formatRate(tx)}` : undefined
+
+  const batteryLabel = s.battery ? `${Math.round(s.battery.percent)}% ${s.battery.state}` : undefined
+
   return {
     ...base,
     powerNum: powerNumeric(m),
     ramHint: mem && mem.total_bytes > 0 ? `${formatBytes(mem.used_bytes)} / ${formatBytes(mem.total_bytes)}` : undefined,
+    cpuHint: cpuParts.join(' · ') || undefined,
+    gpuName,
+    diskFree,
+    uptime: s.uptime_sec ? `Up ${formatUptime(s.uptime_sec)}` : undefined,
+    batteryLabel,
+    netSummary,
     failedServices,
     hasAlert,
   }
@@ -62,6 +119,11 @@ const summary = computed(() => {
   const offline = total - online
   const alerts = allRows.value.filter((r) => r.hasAlert).length
   return { total, online, offline, alerts }
+})
+
+const activeView = computed<'cards' | 'table'>(() => {
+  if (viewPref.value !== 'auto') return viewPref.value
+  return summary.value.total <= 6 ? 'cards' : 'table'
 })
 
 const filtered = computed(() => {
@@ -196,6 +258,11 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
         </button>
       </div>
 
+      <div v-if="summary.total > 0" class="seg desktop-seg" role="group" aria-label="View layout">
+        <button :class="{ act: activeView === 'cards' }" @click="setView('cards')">Cards</button>
+        <button :class="{ act: activeView === 'table' }" @click="setView('table')">Table</button>
+      </div>
+
       <button class="btn-primary" @click="adding = true">
         <Icon name="plus" :size="14" />
         <span>Add machine</span>
@@ -219,7 +286,76 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
   </div>
 
   <template v-else>
-    <div class="wrap desktop-only">
+    <div v-if="activeView === 'cards'" class="card-grid" :class="{ lone: rows.length === 1 }">
+      <a
+        v-for="r in rows"
+        :key="r.name"
+        :href="machinePath(r.name)"
+        class="fcard"
+        :class="{ off: !r.online }"
+      >
+        <div class="fcard-head">
+          <div class="fcard-id">
+            <span class="dot" :class="r.online ? 'on' : 'down'"></span>
+            <span class="mname">{{ r.name }}</span>
+            <span class="tag">{{ r.platform }}</span>
+            <span v-if="r.failedServices > 0" class="pill crit num">{{ r.failedServices }} failed</span>
+          </div>
+          <div class="fcard-right">
+            <span v-if="r.online && r.uptime" class="muted num up">{{ r.uptime }}</span>
+            <Icon name="chevron-right" :size="15" class="row-chev" />
+          </div>
+        </div>
+
+        <div v-if="r.online" class="fcard-metrics num">
+          <div class="fm" :class="level(r.cpu)">
+            <div class="fm-top">
+              <span class="muted">CPU</span>
+              <strong>{{ r.cpu !== undefined ? formatPct(r.cpu) : '—' }}</strong>
+            </div>
+            <span class="fbar"><i class="cpu" :style="{ width: barWidth(r.cpu) }"></i></span>
+            <span class="fm-sub faint">{{ r.cpuHint ?? '—' }}</span>
+          </div>
+
+          <div class="fm" :class="level(r.ram)">
+            <div class="fm-top">
+              <span class="muted">Memory</span>
+              <strong>{{ r.ram !== undefined ? formatPct(r.ram) : '—' }}</strong>
+            </div>
+            <span class="fbar"><i class="ram" :style="{ width: barWidth(r.ram) }"></i></span>
+            <span class="fm-sub faint">{{ r.ramHint ?? '—' }}</span>
+          </div>
+
+          <div class="fm" :class="level(r.gpu)">
+            <div class="fm-top">
+              <span class="muted">GPU</span>
+              <strong>{{ r.gpu !== undefined ? formatPct(r.gpu) : '—' }}</strong>
+            </div>
+            <span class="fbar"><i class="gpu" :style="{ width: barWidth(r.gpu) }"></i></span>
+            <span class="fm-sub faint">{{ r.gpuName ?? r.gpuNote ?? 'No GPU' }}</span>
+          </div>
+
+          <div class="fm" :class="level(r.disk?.pct)">
+            <div class="fm-top">
+              <span class="muted">Disk <span v-if="r.disk" class="mono">{{ r.disk.mount }}</span></span>
+              <strong>{{ r.disk ? `${r.disk.pct}%` : '—' }}</strong>
+            </div>
+            <span class="fbar"><i class="disk" :style="{ width: barWidth(r.disk?.pct) }"></i></span>
+            <span class="fm-sub faint">{{ r.diskFree ?? '—' }}</span>
+          </div>
+        </div>
+
+        <p v-else class="muted mcard-off num">Offline · last seen {{ r.lastSeenAgo }}</p>
+
+        <div v-if="r.online && (r.batteryLabel || r.power || r.netSummary)" class="fcard-foot num muted">
+          <span v-if="r.batteryLabel">{{ r.batteryLabel }}</span>
+          <span v-else-if="r.power">{{ r.power }}</span>
+          <span v-if="r.netSummary" class="foot-net">{{ r.netSummary }}</span>
+        </div>
+      </a>
+    </div>
+
+    <div v-else class="wrap desktop-only">
       <table>
         <thead>
           <tr>
@@ -297,7 +433,7 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
                 <span v-else class="faint">—</span>
               </td>
               <td class="num" :class="level(r.disk?.pct)">
-                <div v-if="r.disk" class="meter disk-meter">
+                <div v-if="r.disk" class="meter">
                   <span class="bar"><i class="disk" :style="{ width: barWidth(r.disk.pct) }"></i></span>
                   <span class="val">{{ r.disk.pct }}%</span>
                   <span class="mount mono muted">{{ r.disk.mount }}</span>
@@ -314,50 +450,6 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
           </tr>
         </tbody>
       </table>
-    </div>
-
-    <div class="cards mobile-only">
-      <a
-        v-for="r in rows"
-        :key="r.name"
-        :href="machinePath(r.name)"
-        class="mcard"
-        :class="{ off: !r.online }"
-      >
-        <div class="mcard-top">
-          <div class="mcard-id">
-            <span class="dot" :class="r.online ? 'on' : 'down'"></span>
-            <span class="mname">{{ r.name }}</span>
-            <span class="tag">{{ r.platform }}</span>
-            <span v-if="r.failedServices > 0" class="pill crit num">{{ r.failedServices }} failed</span>
-          </div>
-          <Icon name="chevron-right" :size="15" class="muted" />
-        </div>
-
-        <div v-if="r.online" class="mcard-stats num">
-          <div class="mstat" :class="level(r.cpu)">
-            <span class="muted">CPU</span>
-            <strong>{{ r.cpu !== undefined ? formatPct(r.cpu) : '—' }}</strong>
-          </div>
-          <div class="mstat" :class="level(r.ram)">
-            <span class="muted">RAM</span>
-            <strong>{{ r.ram !== undefined ? formatPct(r.ram) : '—' }}</strong>
-          </div>
-          <div v-if="r.gpu !== undefined" class="mstat" :class="level(r.gpu)">
-            <span class="muted">GPU</span>
-            <strong>{{ formatPct(r.gpu) }}</strong>
-          </div>
-          <div v-if="r.disk" class="mstat" :class="level(r.disk.pct)">
-            <span class="muted">Disk {{ r.disk.mount }}</span>
-            <strong>{{ r.disk.pct }}%</strong>
-          </div>
-          <div v-if="r.power" class="mstat">
-            <span class="muted">Power</span>
-            <strong>{{ r.power }}</strong>
-          </div>
-        </div>
-        <p v-else class="muted mcard-off num">Offline · last seen {{ r.lastSeenAgo }}</p>
-      </a>
     </div>
   </template>
 </template>
@@ -461,6 +553,169 @@ h1 {
   color: var(--text);
 }
 
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr));
+  gap: 14px;
+}
+
+.card-grid.lone {
+  grid-template-columns: minmax(0, 680px);
+}
+
+.fcard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  text-decoration: none;
+  transition: border-color var(--t-fast), background-color var(--t-fast);
+}
+
+.fcard:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--raised) 50%, var(--panel));
+}
+
+.fcard:hover .row-chev {
+  color: var(--text);
+  transform: translateX(2px);
+}
+
+.fcard.off {
+  opacity: 0.62;
+}
+
+.fcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fcard-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fcard-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.up {
+  font-size: 12px;
+}
+
+.fcard-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.fm {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fm-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.fm-top strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.fm-sub {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fbar {
+  display: block;
+  height: 5px;
+  background: var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.fbar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 280ms ease;
+}
+
+.fbar .cpu,
+.bar .cpu {
+  background: var(--cpu);
+}
+
+.fbar .ram,
+.bar .ram {
+  background: var(--ram);
+}
+
+.fbar .gpu,
+.bar .gpu {
+  background: var(--gpu);
+}
+
+.fbar .disk,
+.bar .disk {
+  background: var(--c4);
+}
+
+.fm.warn strong,
+td.warn .val {
+  color: var(--warn);
+}
+
+.fm.crit strong,
+td.crit .val {
+  color: var(--crit);
+}
+
+.fm.warn .fbar i,
+td.warn .bar i {
+  background: var(--warn);
+}
+
+.fm.crit .fbar i,
+td.crit .bar i {
+  background: var(--crit);
+}
+
+.fcard-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.foot-net {
+  margin-left: auto;
+}
+
 .wrap {
   overflow-x: auto;
   border: 1px solid var(--line);
@@ -550,6 +805,11 @@ tr.off {
   font-size: 14px;
 }
 
+.mname {
+  font-weight: 600;
+  font-size: 15px;
+}
+
 .machine-link:hover .mname {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -629,40 +889,6 @@ tr.off {
   transition: width 260ms ease;
 }
 
-.bar .cpu {
-  background: var(--cpu);
-}
-
-.bar .ram {
-  background: var(--ram);
-}
-
-.bar .gpu {
-  background: var(--gpu);
-}
-
-.bar .disk {
-  background: var(--c5);
-}
-
-td.warn .val,
-.mstat.warn strong {
-  color: var(--warn);
-}
-
-td.crit .val,
-.mstat.crit strong {
-  color: var(--crit);
-}
-
-td.warn .bar i {
-  background: var(--warn);
-}
-
-td.crit .bar i {
-  background: var(--crit);
-}
-
 .offline-note {
   text-align: left;
 }
@@ -680,6 +906,11 @@ td.crit .bar i {
 tbody tr:hover .row-chev {
   color: var(--text);
   transform: translateX(2px);
+}
+
+.mcard-off {
+  margin: 0;
+  font-size: 12px;
 }
 
 .empty {
@@ -721,81 +952,9 @@ tbody tr:hover .row-chev {
   font-size: 13px;
 }
 
-.mobile-only {
-  display: none;
-}
-
-.cards {
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mcard {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  text-decoration: none;
-  transition: border-color var(--t-fast), background-color var(--t-fast);
-}
-
-.mcard:hover {
-  border-color: var(--line-strong);
-  background: var(--raised);
-}
-
-.mcard.off {
-  opacity: 0.6;
-}
-
-.mcard-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.mcard-id {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.mcard-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.mstat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-}
-
-.mstat strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.mcard-off {
-  margin: 0;
-  font-size: 12px;
-}
-
 @media (max-width: 640px) {
-  .desktop-only {
+  .desktop-seg {
     display: none;
-  }
-  .mobile-only {
-    display: flex;
   }
   .controls {
     width: 100%;

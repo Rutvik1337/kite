@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import Chart, { type HoverReadout } from './Chart.vue'
 import ConfirmRemove from './ConfirmRemove.vue'
+import CoreMatrix from './CoreMatrix.vue'
 import DataTable, { type Column, type Tone } from './DataTable.vue'
 import Icon from './Icon.vue'
+import StorageList from './StorageList.vue'
+import TelemetryChart from './TelemetryChart.vue'
 import { api, HttpError } from '../lib/api'
 import { formatBytes, formatPct, formatRate, formatUnit, formatUptime, formatWatts, platformLabel } from '../lib/format'
 import { level, livePointFromFrame, scopeLabel, serviceSummary, sortMachines } from '../lib/overview'
@@ -25,14 +27,18 @@ const win = ref<[number, number]>([0, 0])
 const notFound = ref(false)
 const error = ref('')
 const loading = ref(true)
-const showCores = ref(false)
+const coreView = ref<'bars' | 'lines'>('bars')
 const confirmingRemove = ref(false)
 const removing = ref(false)
 const serviceQuery = ref('')
 const containerQuery = ref('')
+const showInactive = ref(false)
+const selectedDisk = ref('')
+const selectedNet = ref('')
+const gpuTab = reactive<Record<string, 'util' | 'vram'>>({})
+const hoverTs = ref<number | null>(null)
 const zoomedCharts = reactive<Record<string, boolean>>({})
-const hoverReadouts = reactive<Record<string, HoverReadout | null>>({})
-const chartRefs = new Map<string, InstanceType<typeof Chart>>()
+const chartRefs = new Map<string, InstanceType<typeof TelemetryChart>>()
 
 const machine = computed(() => store.machines[props.name])
 const latest = computed(() => machine.value?.latest)
@@ -42,7 +48,7 @@ let unsubscribe: (() => void) | null = null
 let generation = 0
 
 function setChartRef(id: string, inst: unknown) {
-  if (inst) chartRefs.set(id, inst as InstanceType<typeof Chart>)
+  if (inst) chartRefs.set(id, inst as InstanceType<typeof TelemetryChart>)
   else chartRefs.delete(id)
 }
 
@@ -54,13 +60,9 @@ function onZoomChange(id: string, z: boolean) {
   zoomedCharts[id] = z
 }
 
-function onHover(id: string, r: HoverReadout | null) {
-  hoverReadouts[id] = r
-}
-
 function clearInteractiveState() {
+  hoverTs.value = null
   for (const k of Object.keys(zoomedCharts)) delete zoomedCharts[k]
-  for (const k of Object.keys(hoverReadouts)) delete hoverReadouts[k]
 }
 
 async function load() {
@@ -122,6 +124,9 @@ watch(
     scopeFilter.value = ''
     serviceQuery.value = ''
     containerQuery.value = ''
+    selectedDisk.value = ''
+    selectedNet.value = ''
+    showInactive.value = false
   },
 )
 watch(
@@ -148,35 +153,190 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
 })
 
-const withData = computed(() => specs.value.filter((s) => s.series.some((x) => (data.value[x.key]?.length ?? 0) > 0)))
-const idleNets = computed(() => withData.value.filter((s) => s.id.startsWith('net:') && isIdle(s, data.value)))
-const visible = computed(() => withData.value.filter((s) => !idleNets.value.includes(s)))
-const mainCharts = computed(() => visible.value.filter((s) => !s.collapsed))
-const coreChart = computed(() => visible.value.find((s) => s.collapsed))
+function hasPoints(s: ChartSpec): boolean {
+  return s.series.some((x) => (data.value[x.key]?.length ?? 0) > 0)
+}
 
-function current(s: ChartSpec): string {
-  const last = (key: string) => data.value[key]?.at(-1)?.[1]
-  if (s.id === 'memory' && last('mem.total') !== undefined) {
-    return `${formatBytes(last('mem.used'))} / ${formatBytes(last('mem.total'))}`
+function isAllZero(s: ChartSpec): boolean {
+  return s.series.every((x) => (data.value[x.key] ?? []).every((row) => row.slice(1).every((v) => Math.abs(v) < 1e-6)))
+}
+
+function maxPeak(s: ChartSpec): number {
+  let m = 0
+  for (const x of s.series) {
+    for (const row of data.value[x.key] ?? []) {
+      for (let i = 1; i < row.length; i++) m = Math.max(m, Math.abs(row[i]))
+    }
   }
-  return formatUnit(s.unit, last(s.series[0].key)) || '—'
+  return m
 }
 
-function hoverTimeLabel(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+function lastVal(key: string): number | undefined {
+  return data.value[key]?.at(-1)?.[1]
 }
 
-function headerReading(s: ChartSpec): string {
-  const h = hoverReadouts[s.id]
-  if (h && !band.value && s.series.length === 1) return h.value
-  return current(s)
+const byId = computed(() => {
+  const m = new Map<string, ChartSpec>()
+  for (const s of specs.value) if (hasPoints(s)) m.set(s.id, s)
+  return m
+})
+
+const cpuSpec = computed(() => byId.value.get('cpu') ?? null)
+const coreChart = computed(() => byId.value.get('cores') ?? null)
+const liveCores = computed(() => latest.value?.cpu?.per_core_pct ?? [])
+
+const memTotal = computed(() => latest.value?.memory?.total_bytes ?? lastVal('mem.total') ?? 0)
+const memUsed = computed(() => latest.value?.memory?.used_bytes ?? lastVal('mem.used') ?? 0)
+const memPct = computed(() => (memTotal.value > 0 ? (memUsed.value / memTotal.value) * 100 : 0))
+const swapTotal = computed(() => latest.value?.memory?.swap_total_bytes ?? lastVal('swap.total') ?? 0)
+const swapUsed = computed(() => latest.value?.memory?.swap_used_bytes ?? lastVal('swap.used') ?? 0)
+const swapPct = computed(() => (swapTotal.value > 0 ? (swapUsed.value / swapTotal.value) * 100 : 0))
+
+const memorySpec = computed<ChartSpec | null>(() => {
+  const raw = byId.value.get('memory')
+  if (!raw) return null
+  const used = raw.series.find((s) => s.key === 'mem.used')
+  const swap = raw.series.find((s) => s.key === 'swap.used')
+  const series = []
+  if (used) series.push({ key: used.key, label: 'RAM used' })
+  if (swap && (data.value[swap.key] ?? []).some((r) => (r[1] ?? 0) > 1024 * 1024)) {
+    series.push({ key: swap.key, label: 'Swap used' })
+  }
+  return series.length ? { id: 'memory', title: 'Memory', unit: 'bytes', series } : null
+})
+
+interface GpuPanel {
+  id: string
+  index: number
+  name: string
+  utilSpec: ChartSpec | null
+  vramSpec: ChartSpec | null
+  vramTotal: number
+  vramUsed: number
+  tempC?: number
+  powerW?: number
 }
+
+const gpuPanels = computed<GpuPanel[]>(() => {
+  const out: GpuPanel[] = []
+  const indices = new Set<number>()
+  for (const s of specs.value) {
+    const m = /^gpu\.(\d+)$/.exec(s.id)
+    if (m && hasPoints(s)) indices.add(Number(m[1]))
+  }
+  for (const idx of [...indices].sort((a, b) => a - b)) {
+    const info = latest.value?.gpus?.find((g) => g.index === idx)
+    const utilSpec = byId.value.get(`gpu.${idx}`) ?? null
+    const rawVram = byId.value.get(`gpu.${idx}.vram`) ?? null
+    const vramUsed = info?.vram_used_bytes ?? lastVal(`gpu.${idx}.vram_used`) ?? 0
+    const vramTotal = info?.vram_total_bytes ?? lastVal(`gpu.${idx}.vram_total`) ?? 0
+    let vramSpec: ChartSpec | null = null
+    if (rawVram && (vramTotal > 0 || !isAllZero(rawVram))) {
+      const usedSeries = rawVram.series.find((s) => s.key.endsWith('.vram_used'))
+      if (usedSeries) {
+        vramSpec = { id: rawVram.id, title: rawVram.title, unit: 'bytes', series: [{ key: usedSeries.key, label: 'VRAM used' }] }
+      }
+    }
+    out.push({
+      id: `gpu.${idx}`,
+      index: idx,
+      name: info?.name || `GPU ${idx}`,
+      utilSpec,
+      vramSpec,
+      vramTotal,
+      vramUsed,
+      tempC: info?.temp_c,
+      powerW: info?.power_w,
+    })
+  }
+  return out
+})
+
+const batterySpec = computed(() => byId.value.get('battery') ?? null)
+const powerSpec = computed(() => {
+  const s = byId.value.get('power')
+  return s && !isAllZero(s) ? s : null
+})
+const tempsSpec = computed(() => {
+  const s = byId.value.get('temps')
+  return s && !isAllZero(s) ? s : null
+})
+const servicesSpec = computed(() => byId.value.get('services') ?? null)
+
+const diskSpecs = computed(() =>
+  specs.value
+    .filter((s) => s.id.startsWith('disk:') && hasPoints(s))
+    .sort((a, b) => maxPeak(b) - maxPeak(a)),
+)
+
+const activeDiskSpecs = computed(() => diskSpecs.value.filter((s) => !isAllZero(s)))
+
+watch(
+  diskSpecs,
+  (list) => {
+    if (!list.length) return
+    if (!selectedDisk.value || !list.some((s) => s.id.slice(5) === selectedDisk.value)) {
+      selectedDisk.value = (activeDiskSpecs.value[0] ?? list[0]).id.slice(5)
+    }
+  },
+  { immediate: true },
+)
+
+const currentDiskSpec = computed(() => diskSpecs.value.find((s) => s.id === `disk:${selectedDisk.value}`) ?? null)
+
+const allNetSpecs = computed(() =>
+  specs.value
+    .filter((s) => s.id.startsWith('net:') && hasPoints(s))
+    .sort((a, b) => maxPeak(b) - maxPeak(a)),
+)
+const activeNetSpecs = computed(() => allNetSpecs.value.filter((s) => !isIdle(s, data.value)))
+const idleNetSpecs = computed(() => allNetSpecs.value.filter((s) => isIdle(s, data.value)))
+
+watch(
+  activeNetSpecs,
+  (list) => {
+    if (!list.length) {
+      selectedNet.value = ''
+      return
+    }
+    if (!selectedNet.value || !list.some((s) => s.id.slice(4) === selectedNet.value)) {
+      selectedNet.value = list[0].id.slice(4)
+    }
+  },
+  { immediate: true },
+)
+
+const currentNetSpec = computed(() => activeNetSpecs.value.find((s) => s.id === `net:${selectedNet.value}`) ?? null)
+
+const inactiveSpecs = computed<ChartSpec[]>(() => {
+  const out: ChartSpec[] = []
+  const p = byId.value.get('power')
+  if (p && isAllZero(p)) out.push(p)
+  for (const s of specs.value) {
+    if (/^gpu\.\d+\.vram$/.test(s.id) && hasPoints(s) && isAllZero(s)) {
+      const idx = Number(s.id.split('.')[1])
+      const g = latest.value?.gpus?.find((x) => x.index === idx)
+      if (!g?.vram_total_bytes) out.push(s)
+    }
+  }
+  return out
+})
+
+const hardwareCardsCount = computed(() => {
+  let n = gpuPanels.value.length
+  if (batterySpec.value) n++
+  if (powerSpec.value) n++
+  if (tempsSpec.value) n++
+  if (servicesSpec.value) n++
+  return n
+})
 
 interface KpiCell {
   label: string
   value: string
   sub?: string
   tone?: 'ok' | 'warn' | 'crit'
+  accent?: string
 }
 
 const kpis = computed<KpiCell[]>(() => {
@@ -185,25 +345,26 @@ const kpis = computed<KpiCell[]>(() => {
   const out: KpiCell[] = []
 
   const cpuPct = s.cpu?.total_pct
+  const cpuSub: string[] = []
+  if (s.cpu?.freq_mhz) cpuSub.push(`${(s.cpu.freq_mhz / 1000).toFixed(2)} GHz`)
+  if (s.cpu?.temp_c !== undefined) cpuSub.push(`${Math.round(s.cpu.temp_c)}°C`)
+  if (s.cpu?.per_core_pct?.length) cpuSub.push(`${s.cpu.per_core_pct.length} cores`)
   out.push({
     label: 'CPU',
     value: cpuPct !== undefined ? formatPct(cpuPct) : '—',
-    sub:
-      s.cpu?.temp_c !== undefined
-        ? `${Math.round(s.cpu.temp_c)}°C`
-        : s.cpu?.freq_mhz
-          ? `${(s.cpu.freq_mhz / 1000).toFixed(2)} GHz`
-          : undefined,
+    sub: cpuSub.join(' · ') || undefined,
     tone: level(cpuPct),
+    accent: 'var(--cpu)',
   })
 
   const mem = s.memory
-  const memPct = mem && mem.total_bytes > 0 ? (mem.used_bytes / mem.total_bytes) * 100 : undefined
+  const mp = mem && mem.total_bytes > 0 ? (mem.used_bytes / mem.total_bytes) * 100 : undefined
   out.push({
     label: 'Memory',
-    value: memPct !== undefined ? formatPct(memPct) : '—',
+    value: mp !== undefined ? formatPct(mp) : '—',
     sub: mem && mem.total_bytes > 0 ? `${formatBytes(mem.used_bytes)} / ${formatBytes(mem.total_bytes)}` : undefined,
-    tone: level(memPct),
+    tone: level(mp),
+    accent: 'var(--ram)',
   })
 
   const gpus = s.gpus ?? []
@@ -211,31 +372,36 @@ const kpis = computed<KpiCell[]>(() => {
   if (utils.length) {
     const top = Math.max(...utils)
     const g0 = gpus[0]
-    const subParts: string[] = []
-    if (g0.vram_used_bytes !== undefined && g0.vram_total_bytes) {
-      subParts.push(`${formatBytes(g0.vram_used_bytes)} / ${formatBytes(g0.vram_total_bytes)}`)
-    }
-    if (g0.temp_c !== undefined) subParts.push(`${Math.round(g0.temp_c)}°C`)
-    out.push({ label: 'GPU', value: formatPct(top), sub: subParts.join(' · ') || g0.name, tone: level(top) })
-  } else if (s.battery) {
     out.push({
-      label: 'Battery',
-      value: `${Math.round(s.battery.percent)}%`,
-      sub:
-        s.battery.watts !== undefined
-          ? `${s.battery.state} · ${formatWatts(Math.abs(s.battery.watts))}`
-          : s.battery.state,
-      tone: s.battery.percent <= 15 ? 'crit' : s.battery.percent <= 25 ? 'warn' : 'ok',
+      label: 'GPU',
+      value: formatPct(top),
+      sub: g0.name.replace(/\(R\)|\(TM\)/g, '').trim(),
+      tone: level(top),
+      accent: 'var(--gpu)',
     })
-  } else if (s.power?.cpu_w !== undefined || s.power?.platform_w !== undefined) {
+  } else if (s.power?.platform_w !== undefined || s.power?.cpu_w !== undefined) {
     const w = s.power.platform_w ?? s.power.cpu_w
     out.push({
       label: 'Power',
       value: formatWatts(w),
       sub: s.power.platform_w !== undefined ? 'Platform draw' : 'CPU package',
+      accent: 'var(--c4)',
     })
   } else if (s.system_temp_c !== undefined) {
     out.push({ label: 'System temp', value: `${Math.round(s.system_temp_c)}°C`, sub: 'Motherboard sensor' })
+  }
+
+  if (s.battery) {
+    out.push({
+      label: 'Battery',
+      value: `${Math.round(s.battery.percent)}%`,
+      sub:
+        s.battery.watts && Math.abs(s.battery.watts) > 0.05
+          ? `${s.battery.state} · ${formatWatts(Math.abs(s.battery.watts))}`
+          : s.battery.state,
+      tone: s.battery.percent <= 15 ? 'crit' : s.battery.percent <= 25 ? 'warn' : 'ok',
+      accent: 'var(--ok)',
+    })
   }
 
   let fullest: { pct: number; mount: string; used: number; total: number } | null = null
@@ -248,10 +414,11 @@ const kpis = computed<KpiCell[]>(() => {
   }
   if (fullest) {
     out.push({
-      label: `Fullest disk (${fullest.mount})`,
+      label: `Disk ${fullest.mount}`,
       value: `${Math.round(fullest.pct)}%`,
       sub: `${formatBytes(fullest.used)} / ${formatBytes(fullest.total)}`,
       tone: level(fullest.pct),
+      accent: 'var(--c4)',
     })
   }
 
@@ -286,22 +453,6 @@ const containers = computed(() => {
   return allContainers.value.filter((c) => c.name.toLowerCase().includes(q) || c.image.toLowerCase().includes(q))
 })
 
-const diskCols: Column[] = [
-  { key: 'mount', label: 'Mount', mono: true },
-  { key: 'device', label: 'Device', mono: true },
-  {
-    key: 'pct',
-    label: 'Used',
-    numeric: true,
-    bar: 'pct',
-    barThreshold: true,
-    format: (_v, r) => `${formatBytes(r.used_bytes)} / ${formatBytes(r.total_bytes)} (${formatPct(r.pct)})`,
-  },
-]
-const disks = computed(() =>
-  (latest.value?.disks ?? []).map((d) => ({ ...d, pct: d.total_bytes ? (d.used_bytes / d.total_bytes) * 100 : 0 })),
-)
-
 const serviceCols: Column[] = [
   { key: 'name', label: 'Service', mono: true },
   { key: 'scope', label: 'Scope', format: (_v, r) => scopeLabel(r) },
@@ -331,6 +482,7 @@ const netCols: Column[] = [
   { key: 'tx_bps', label: 'Out', numeric: true, format: (v) => formatRate(v) },
 ]
 const nets = computed(() => latest.value?.net ?? [])
+const disks = computed(() => latest.value?.disks ?? [])
 
 function switchMachine(e: Event) {
   const target = (e.target as HTMLSelectElement).value
@@ -350,6 +502,10 @@ async function confirmRemove() {
   } finally {
     removing.value = false
   }
+}
+
+function cleanGpuName(name: string): string {
+  return name.replace(/\(R\)|\(TM\)/g, '').replace(/\s+/g, ' ').trim()
 }
 </script>
 
@@ -417,7 +573,7 @@ async function confirmRemove() {
         <span>{{ platformLabel(latest) }}</span>
         <template v-if="latest.cpu?.model">
           <span class="sep">·</span>
-          <span>{{ latest.cpu.model }}</span>
+          <span>{{ latest.cpu.model.replace(/\(R\)|\(TM\)/g, '') }}</span>
         </template>
         <template v-if="latest.uptime_sec">
           <span class="sep">·</span>
@@ -432,7 +588,10 @@ async function confirmRemove() {
 
     <section v-if="kpis.length" class="kpi-strip" :style="{ '--cols': kpis.length }">
       <div v-for="k in kpis" :key="k.label" class="kpi" :class="k.tone">
-        <span class="kpi-lbl muted">{{ k.label }}</span>
+        <span class="kpi-lbl muted">
+          <i v-if="k.accent" class="kpi-dot" :style="{ background: k.accent }"></i>
+          <span>{{ k.label }}</span>
+        </span>
         <strong class="kpi-val num">{{ k.value }}</strong>
         <span v-if="k.sub" class="kpi-sub muted num">{{ k.sub }}</span>
       </div>
@@ -443,85 +602,487 @@ async function confirmRemove() {
       <span>{{ error }}</span>
     </p>
 
-    <section v-else-if="loading && !specs.length" class="grid">
-      <div v-for="n in 4" :key="n" class="panel skel-card">
+    <section v-else-if="loading && !specs.length" class="hero-grid">
+      <div class="panel skel-card">
+        <div class="skel-bar title"></div>
+        <div class="skel-bar body"></div>
+      </div>
+      <div class="panel skel-card">
         <div class="skel-bar title"></div>
         <div class="skel-bar body"></div>
       </div>
     </section>
 
-    <div v-else-if="!mainCharts.length && !loading" class="panel empty-range">
-      <p class="muted">No metric samples recorded in this time range.</p>
-    </div>
+    <template v-else>
+      <section v-if="cpuSpec || memorySpec" class="hero-grid" :class="{ refreshing: loading }">
+        <article v-if="cpuSpec" class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>CPU</h2>
+              <span v-if="latest?.cpu?.freq_mhz" class="chip num">
+                {{ (latest.cpu.freq_mhz / 1000).toFixed(2) }} GHz
+              </span>
+              <span v-if="latest?.cpu?.temp_c !== undefined" class="chip num">
+                {{ Math.round(latest.cpu.temp_c) }}°C
+              </span>
+            </div>
 
-    <section v-if="mainCharts.length" class="grid" :class="{ refreshing: loading }">
-      <div v-for="s in mainCharts" :key="s.id + range" class="panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <h2>{{ s.title }}</h2>
-            <span v-if="hoverReadouts[s.id] && !band && s.series.length === 1" class="hover-ts muted num">
-              {{ hoverTimeLabel(hoverReadouts[s.id]!.ts) }}
-            </span>
+            <div class="panel-right">
+              <button
+                v-if="zoomedCharts['cpu']"
+                class="mini-btn"
+                @click="resetChartZoom('cpu')"
+              >
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <div v-if="liveCores.length || coreChart" class="mini-seg">
+                <button :class="{ act: coreView === 'bars' }" @click="coreView = 'bars'">Cores</button>
+                <button v-if="coreChart" :class="{ act: coreView === 'lines' }" @click="coreView = 'lines'">History</button>
+              </div>
+              <strong class="cur num" :class="level(lastVal('cpu.total'))">
+                {{ formatUnit('pct', lastVal('cpu.total')) || '—' }}
+              </strong>
+            </div>
           </div>
 
-          <div class="panel-right">
-            <button
-              v-if="zoomedCharts[s.id]"
-              class="mini-btn"
-              title="Reset zoom (or double-click chart)"
-              @click="resetChartZoom(s.id)"
-            >
-              <Icon name="reset" :size="12" />
-              <span>Reset zoom</span>
-            </button>
-            <button
-              v-if="s.id === 'cpu' && coreChart"
-              class="mini-btn"
-              :class="{ act: showCores }"
-              @click="showCores = !showCores"
-            >
-              {{ showCores ? 'Hide cores' : 'Per-core' }}
-            </button>
-            <span class="cur num">{{ headerReading(s) }}</span>
-          </div>
-        </div>
-
-        <Chart
-          :ref="(inst) => setChartRef(s.id, inst)"
-          :spec="s"
-          :data="data"
-          :step="step"
-          :band="band"
-          :range="win"
-          @zoom-change="(z) => onZoomChange(s.id, z)"
-          @hover="(r) => onHover(s.id, r)"
-        />
-
-        <div v-if="s.id === 'cpu' && coreChart && showCores" class="subchart">
-          <div class="subchart-head">
-            <span class="muted">Per-core utilisation</span>
-            <button v-if="zoomedCharts[coreChart.id]" class="mini-btn" @click="resetChartZoom(coreChart.id)">
-              <Icon name="reset" :size="12" />
-              <span>Reset zoom</span>
-            </button>
-          </div>
-          <Chart
-            :ref="(inst) => setChartRef(coreChart!.id, inst)"
-            :spec="coreChart"
+          <TelemetryChart
+            :ref="(inst) => setChartRef('cpu', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="cpuSpec"
             :data="data"
             :step="step"
             :band="band"
             :range="win"
-            :height="156"
-            @zoom-change="(z) => onZoomChange(coreChart!.id, z)"
+            :height="200"
+            :live="range === 'live'"
+            :colors="['--cpu']"
+            @zoom-change="(z) => onZoomChange('cpu', z)"
           />
+
+          <div v-if="liveCores.length && coreView === 'bars'" class="sub-block">
+            <div class="sub-head">
+              <span class="muted">Per-core load</span>
+              <span class="faint num">{{ liveCores.length }} logical cores</span>
+            </div>
+            <CoreMatrix :cores="liveCores" />
+          </div>
+
+          <div v-else-if="coreChart && coreView === 'lines'" class="sub-block">
+            <div class="sub-head">
+              <span class="muted">Per-core history</span>
+              <button v-if="zoomedCharts['cores']" class="mini-btn" @click="resetChartZoom('cores')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+            </div>
+            <TelemetryChart
+              :ref="(inst) => setChartRef('cores', inst)"
+              v-model:hover-ts="hoverTs"
+              :spec="coreChart"
+              :data="data"
+              :step="step"
+              :band="band"
+              :range="win"
+              :height="156"
+              :hide-footer="true"
+              @zoom-change="(z) => onZoomChange('cores', z)"
+            />
+          </div>
+        </article>
+
+        <article v-if="memorySpec" class="panel mem-panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>Memory</h2>
+              <span class="chip num">{{ Math.round(memPct) }}%</span>
+            </div>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['memory']" class="mini-btn" @click="resetChartZoom('memory')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <strong class="cur num" :class="level(memPct)">
+                {{ formatBytes(memUsed) }} <span class="cur-of muted">/ {{ formatBytes(memTotal) }}</span>
+              </strong>
+            </div>
+          </div>
+
+          <div v-if="memTotal > 0" class="cap-block">
+            <div class="cap-bar">
+              <i class="cap-ram" :class="level(memPct)" :style="{ width: `${Math.min(100, memPct)}%` }"></i>
+            </div>
+            <div class="cap-meta num muted">
+              <span>{{ formatBytes(memUsed) }} active</span>
+              <span>{{ formatBytes(Math.max(0, memTotal - memUsed)) }} available</span>
+            </div>
+            <div v-if="swapTotal > 0" class="swap-row num">
+              <span class="muted">Swap</span>
+              <div class="swap-bar">
+                <i :style="{ width: `${Math.min(100, swapPct)}%` }"></i>
+              </div>
+              <span class="muted">{{ formatBytes(swapUsed) }} / {{ formatBytes(swapTotal) }}</span>
+            </div>
+          </div>
+
+          <TelemetryChart
+            :ref="(inst) => setChartRef('memory', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="memorySpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="200"
+            :ceiling="memTotal || undefined"
+            :ceiling-label="memTotal ? `${formatBytes(memTotal)} installed` : undefined"
+            :live="range === 'live'"
+            :colors="['--ram', '--c4']"
+            @zoom-change="(z) => onZoomChange('memory', z)"
+          />
+        </article>
+      </section>
+
+      <section
+        v-if="hardwareCardsCount > 0"
+        class="hw-grid"
+        :class="{ single: hardwareCardsCount === 1, refreshing: loading }"
+      >
+        <article v-for="g in gpuPanels" :key="g.id" class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>{{ cleanGpuName(g.name) }}</h2>
+              <span v-if="g.tempC !== undefined" class="chip num">{{ Math.round(g.tempC) }}°C</span>
+              <span v-if="g.powerW !== undefined" class="chip num">{{ formatWatts(g.powerW) }}</span>
+            </div>
+            <div class="panel-right">
+              <button v-if="zoomedCharts[g.id]" class="mini-btn" @click="resetChartZoom(g.id)">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <div v-if="g.utilSpec && g.vramSpec" class="mini-seg">
+                <button :class="{ act: (gpuTab[g.id] ?? 'util') === 'util' }" @click="gpuTab[g.id] = 'util'">Util</button>
+                <button :class="{ act: gpuTab[g.id] === 'vram' }" @click="gpuTab[g.id] = 'vram'">VRAM</button>
+              </div>
+              <strong class="cur num">
+                <template v-if="gpuTab[g.id] === 'vram' && g.vramSpec">
+                  {{ formatBytes(g.vramUsed) }}<span v-if="g.vramTotal" class="cur-of muted"> / {{ formatBytes(g.vramTotal) }}</span>
+                </template>
+                <template v-else>
+                  {{ formatUnit('pct', lastVal(`gpu.${g.index}.util`)) || '—' }}
+                </template>
+              </strong>
+            </div>
+          </div>
+
+          <div v-if="g.vramTotal > 0" class="vram-row num">
+            <span class="muted">VRAM</span>
+            <div class="swap-bar">
+              <i class="vram-fill" :style="{ width: `${Math.min(100, (g.vramUsed / g.vramTotal) * 100)}%` }"></i>
+            </div>
+            <span class="muted">{{ formatBytes(g.vramUsed) }} / {{ formatBytes(g.vramTotal) }}</span>
+          </div>
+
+          <TelemetryChart
+            v-if="(gpuTab[g.id] ?? 'util') === 'util' && g.utilSpec"
+            :ref="(inst) => setChartRef(g.id, inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="g.utilSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :live="range === 'live'"
+            :colors="['--gpu']"
+            @zoom-change="(z) => onZoomChange(g.id, z)"
+          />
+          <TelemetryChart
+            v-else-if="g.vramSpec"
+            :ref="(inst) => setChartRef(g.id, inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="g.vramSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :ceiling="g.vramTotal || undefined"
+            :ceiling-label="g.vramTotal ? `${formatBytes(g.vramTotal)} VRAM` : undefined"
+            :live="range === 'live'"
+            :colors="['--ram']"
+            @zoom-change="(z) => onZoomChange(g.id, z)"
+          />
+        </article>
+
+        <article v-if="batterySpec" class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>Battery</h2>
+              <span v-if="latest?.battery?.state" class="chip" :class="{ ok: latest.battery.state === 'charging' }">
+                {{ latest.battery.state }}
+              </span>
+              <span v-if="latest?.battery?.watts && Math.abs(latest.battery.watts) > 0.05" class="chip num">
+                {{ formatWatts(Math.abs(latest.battery.watts)) }}
+              </span>
+            </div>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['battery']" class="mini-btn" @click="resetChartZoom('battery')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <strong class="cur num">{{ formatUnit('pct', lastVal('battery.pct')) || '—' }}</strong>
+            </div>
+          </div>
+
+          <div v-if="latest?.battery" class="cap-block compact">
+            <div class="cap-bar">
+              <i
+                class="cap-batt"
+                :class="latest.battery.percent <= 15 ? 'crit' : latest.battery.percent <= 25 ? 'warn' : 'ok'"
+                :style="{ width: `${Math.max(2, Math.min(100, latest.battery.percent))}%` }"
+              ></i>
+            </div>
+          </div>
+
+          <TelemetryChart
+            :ref="(inst) => setChartRef('battery', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="batterySpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :live="range === 'live'"
+            :colors="['--ok']"
+            @zoom-change="(z) => onZoomChange('battery', z)"
+          />
+        </article>
+
+        <article v-if="powerSpec" class="panel">
+          <div class="panel-head">
+            <h2>Power</h2>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['power']" class="mini-btn" @click="resetChartZoom('power')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <strong class="cur num">{{ formatUnit('watts', lastVal(powerSpec.series[0].key)) || '—' }}</strong>
+            </div>
+          </div>
+          <TelemetryChart
+            :ref="(inst) => setChartRef('power', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="powerSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :live="range === 'live'"
+            :colors="['--c4', '--cpu', '--gpu', '--ram']"
+            @zoom-change="(z) => onZoomChange('power', z)"
+          />
+        </article>
+
+        <article v-if="tempsSpec" class="panel">
+          <div class="panel-head">
+            <h2>Temperatures</h2>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['temps']" class="mini-btn" @click="resetChartZoom('temps')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <strong class="cur num">{{ formatUnit('celsius', lastVal(tempsSpec.series[0].key)) || '—' }}</strong>
+            </div>
+          </div>
+          <TelemetryChart
+            :ref="(inst) => setChartRef('temps', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="tempsSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :live="range === 'live'"
+            :colors="['--c4', '--c5', '--gpu', '--cpu']"
+            @zoom-change="(z) => onZoomChange('temps', z)"
+          />
+        </article>
+
+        <article v-if="servicesSpec" class="panel">
+          <div class="panel-head">
+            <h2>Systemd units</h2>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['services']" class="mini-btn" @click="resetChartZoom('services')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <strong class="cur num">{{ formatUnit('count', lastVal(servicesSpec.series[0].key)) || '—' }}</strong>
+            </div>
+          </div>
+          <TelemetryChart
+            :ref="(inst) => setChartRef('services', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="servicesSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="172"
+            :live="range === 'live'"
+            :colors="['--ok', '--crit', '--muted']"
+            @zoom-change="(z) => onZoomChange('services', z)"
+          />
+        </article>
+      </section>
+
+      <section v-if="disks.length || nets.length || diskSpecs.length || activeNetSpecs.length" class="io-grid" :class="{ refreshing: loading }">
+        <article v-if="disks.length || diskSpecs.length" class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>Storage &amp; Disk I/O</h2>
+              <div v-if="diskSpecs.length > 1" class="mini-seg">
+                <button
+                  v-for="ds in diskSpecs"
+                  :key="ds.id"
+                  :class="{ act: selectedDisk === ds.id.slice(5) }"
+                  @click="selectedDisk = ds.id.slice(5)"
+                >
+                  {{ ds.id.slice(5) }}
+                </button>
+              </div>
+            </div>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['disk']" class="mini-btn" @click="resetChartZoom('disk')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <span v-if="currentDiskSpec" class="io-live num">
+                <span class="up">↑ {{ formatRate(lastVal(currentDiskSpec.series[0]?.key) ?? 0) }}</span>
+                <span class="down">↓ {{ formatRate(lastVal(currentDiskSpec.series[1]?.key) ?? 0) }}</span>
+              </span>
+            </div>
+          </div>
+
+          <TelemetryChart
+            v-if="currentDiskSpec"
+            :ref="(inst) => setChartRef('disk', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="currentDiskSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="178"
+            mode="mirrored"
+            :live="range === 'live'"
+            :colors="['--cpu', '--c4']"
+            @zoom-change="(z) => onZoomChange('disk', z)"
+          />
+
+          <div v-if="disks.length" class="sub-block">
+            <div class="sub-head">
+              <span class="muted">Volumes</span>
+              <span class="faint">Click a drive to inspect I/O</span>
+            </div>
+            <StorageList
+              :disks="disks"
+              :selected-mount="selectedDisk"
+              :selectable="diskSpecs.length > 0"
+              @select="(m) => (selectedDisk = m)"
+            />
+          </div>
+        </article>
+
+        <article v-if="nets.length || activeNetSpecs.length" class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <h2>Network</h2>
+              <div v-if="activeNetSpecs.length > 1" class="mini-seg">
+                <button
+                  v-for="ns in activeNetSpecs"
+                  :key="ns.id"
+                  :class="{ act: selectedNet === ns.id.slice(4) }"
+                  @click="selectedNet = ns.id.slice(4)"
+                >
+                  {{ ns.id.slice(4) }}
+                </button>
+              </div>
+              <span v-else-if="currentNetSpec" class="chip mono">{{ currentNetSpec.id.slice(4) }}</span>
+            </div>
+            <div class="panel-right">
+              <button v-if="zoomedCharts['net']" class="mini-btn" @click="resetChartZoom('net')">
+                <Icon name="reset" :size="12" />
+                <span>Reset zoom</span>
+              </button>
+              <span v-if="currentNetSpec" class="io-live num">
+                <span class="net-in">↑ {{ formatRate(lastVal(currentNetSpec.series[0]?.key) ?? 0) }}</span>
+                <span class="net-out">↓ {{ formatRate(lastVal(currentNetSpec.series[1]?.key) ?? 0) }}</span>
+              </span>
+            </div>
+          </div>
+
+          <TelemetryChart
+            v-if="currentNetSpec"
+            :ref="(inst) => setChartRef('net', inst)"
+            v-model:hover-ts="hoverTs"
+            :spec="currentNetSpec"
+            :data="data"
+            :step="step"
+            :band="band"
+            :range="win"
+            :height="178"
+            mode="mirrored"
+            :live="range === 'live'"
+            :colors="['--ram', '--gpu']"
+            @zoom-change="(z) => onZoomChange('net', z)"
+          />
+          <p v-else class="muted quiet-note">All network interfaces are currently idle (&lt; 1 KB/s).</p>
+
+          <div v-if="nets.length" class="sub-block">
+            <div class="sub-head">
+              <span class="muted">Interfaces</span>
+              <span v-if="idleNetSpecs.length" class="faint">{{ idleNetSpecs.length }} idle</span>
+            </div>
+            <DataTable :columns="netCols" :rows="nets" :dim="(r) => (r.rx_bps ?? 0) + (r.tx_bps ?? 0) < 1024" initial-sort="rx_bps" />
+          </div>
+        </article>
+      </section>
+
+      <div v-if="inactiveSpecs.length" class="inactive-bar">
+        <button class="inactive-toggle" @click="showInactive = !showInactive">
+          <Icon name="chevron-right" :size="14" class="inact-chev" :class="{ open: showInactive }" />
+          <span>{{ inactiveSpecs.length }} flat {{ inactiveSpecs.length === 1 ? 'sensor' : 'sensors' }} at 0 in this range</span>
+          <span class="faint">({{ inactiveSpecs.map((s) => s.title).join(', ') }})</span>
+        </button>
+
+        <div v-if="showInactive" class="hw-grid inactive-grid">
+          <article v-for="s in inactiveSpecs" :key="s.id" class="panel">
+            <div class="panel-head">
+              <h2>{{ s.title }}</h2>
+              <strong class="cur num muted">{{ formatUnit(s.unit, lastVal(s.series[0].key)) || '0' }}</strong>
+            </div>
+            <TelemetryChart
+              v-model:hover-ts="hoverTs"
+              :spec="s"
+              :data="data"
+              :step="step"
+              :band="band"
+              :range="win"
+              :height="140"
+              :colors="['--muted']"
+            />
+          </article>
         </div>
       </div>
-    </section>
 
-    <p v-if="idleNets.length" class="muted idle">
-      Hidden idle interfaces (&lt; 1 KB/s): <span class="mono">{{ idleNets.map((s) => s.id.slice(4)).join(', ') }}</span>
-    </p>
+      <div v-if="!cpuSpec && !memorySpec && !hardwareCardsCount && !disks.length && !nets.length && !loading" class="panel empty-range">
+        <p class="muted">No metric samples recorded in this time range.</p>
+      </div>
+    </template>
 
     <section v-if="latest?.docker" class="panel">
       <div class="panel-head table-head">
@@ -583,21 +1144,6 @@ async function confirmRemove() {
       />
     </section>
 
-    <div v-if="disks.length || nets.length" class="two">
-      <section v-if="disks.length" class="panel">
-        <div class="panel-head table-head">
-          <h2>Disks</h2>
-        </div>
-        <DataTable :columns="diskCols" :rows="disks" initial-sort="mount" />
-      </section>
-      <section v-if="nets.length" class="panel">
-        <div class="panel-head table-head">
-          <h2>Network</h2>
-        </div>
-        <DataTable :columns="netCols" :rows="nets" initial-sort="name" />
-      </section>
-    </div>
-
     <section v-if="isAdmin(store.session)" class="danger-zone">
       <div>
         <h3>Remove machine</h3>
@@ -615,7 +1161,7 @@ async function confirmRemove() {
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .head {
@@ -786,14 +1332,24 @@ h1 {
 }
 
 .kpi-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.kpi-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
 .kpi-val {
-  font-size: 22px;
+  font-size: 23px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
@@ -814,22 +1370,46 @@ h1 {
   color: var(--crit);
 }
 
-.grid {
+.hero-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
   gap: 14px;
+  align-items: stretch;
   transition: opacity var(--t-fast);
 }
 
-.grid.refreshing {
-  opacity: 0.65;
+.hw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  transition: opacity var(--t-fast);
+}
+
+.hw-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.io-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  transition: opacity var(--t-fast);
+}
+
+.refreshing {
+  opacity: 0.62;
 }
 
 .panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  padding: 14px 16px;
+  padding: 16px;
   min-width: 0;
 }
 
@@ -839,11 +1419,10 @@ h1 {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
 }
 
 .panel-head.table-head {
-  margin-bottom: 8px;
+  margin-bottom: -4px;
 }
 
 .panel-title {
@@ -862,18 +1441,67 @@ h1 {
 }
 
 h2 {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   margin: 0;
 }
 
-.hover-ts {
+.chip {
   font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.chip.ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: transparent;
 }
 
 .cur {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
+}
+
+.cur.warn {
+  color: var(--warn);
+}
+
+.cur.crit {
+  color: var(--crit);
+}
+
+.cur-of {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.io-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.io-live .up {
+  color: var(--cpu);
+}
+
+.io-live .down {
+  color: var(--c4);
+}
+
+.io-live .net-in {
+  color: var(--ram);
+}
+
+.io-live .net-out {
+  color: var(--gpu);
 }
 
 .mini-btn {
@@ -883,24 +1511,158 @@ h2 {
   color: var(--muted);
 }
 
-.mini-btn.act {
-  background: var(--raised);
-  color: var(--text);
-  border-color: var(--muted);
+.mini-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
 }
 
-.subchart {
-  margin-top: 12px;
+.mini-seg button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+.mini-seg button.act {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.sub-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
-.subchart-head {
+.sub-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  gap: 8px;
   font-size: 12px;
+}
+
+.cap-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-block.compact {
+  margin-top: -4px;
+}
+
+.cap-bar {
+  height: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.cap-ram,
+.cap-batt {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 300ms ease;
+}
+
+.cap-ram {
+  background: var(--ram);
+}
+
+.cap-ram.warn,
+.cap-batt.warn {
+  background: var(--warn);
+}
+
+.cap-ram.crit,
+.cap-batt.crit {
+  background: var(--crit);
+}
+
+.cap-batt.ok {
+  background: var(--ok);
+}
+
+.cap-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
+.swap-row,
+.vram-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.swap-bar {
+  flex: 1;
+  height: 4px;
+  background: var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.swap-bar i {
+  display: block;
+  height: 100%;
+  background: var(--c4);
+  border-radius: 999px;
+  transition: width 300ms ease;
+}
+
+.swap-bar .vram-fill {
+  background: var(--ram);
+}
+
+.quiet-note {
+  margin: 0;
+  padding: 20px 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.inactive-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inactive-toggle {
+  align-self: flex-start;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.inact-chev {
+  transition: transform var(--t-fast);
+}
+
+.inact-chev.open {
+  transform: rotate(90deg);
+}
+
+.inactive-grid {
+  margin-top: 2px;
 }
 
 .meta-count {
@@ -970,21 +1732,9 @@ h2 {
   background: var(--crit-soft);
 }
 
-.two {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: 14px;
-  align-items: start;
-}
-
-.idle {
-  font-size: 12px;
-  margin: 0;
-}
-
 .note {
   font-size: 12px;
-  margin: 0 0 8px;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
@@ -1011,8 +1761,6 @@ h2 {
 }
 
 .skel-card {
-  display: flex;
-  flex-direction: column;
   gap: 12px;
 }
 
@@ -1028,7 +1776,7 @@ h2 {
 
 .skel-bar.body {
   width: 100%;
-  height: 176px;
+  height: 200px;
 }
 
 .danger-zone {
@@ -1038,7 +1786,6 @@ h2 {
   gap: 16px;
   flex-wrap: wrap;
   padding: 14px 16px;
-  margin-top: 4px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -1089,6 +1836,14 @@ h2 {
 
 .back-btn:hover {
   background: var(--raised);
+}
+
+@media (max-width: 1020px) {
+  .hero-grid,
+  .hw-grid,
+  .io-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 720px) {
