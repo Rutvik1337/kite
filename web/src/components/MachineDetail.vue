@@ -634,7 +634,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="200"
-            :live="range === 'live'"
             :colors="['--cpu']"
             @zoom-change="(z) => onZoomChange('cpu', z)"
           />
@@ -715,8 +714,8 @@ function cleanGpuName(name: string): string {
             :height="200"
             :ceiling="memTotal || undefined"
             :ceiling-label="memTotal ? `${formatBytes(memTotal)} installed` : undefined"
-            :live="range === 'live'"
             :colors="['--ram', '--c4']"
+            :dashed-series="[1]"
             @zoom-change="(z) => onZoomChange('memory', z)"
           />
         </article>
@@ -772,7 +771,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="172"
-            :live="range === 'live'"
             :colors="['--gpu']"
             @zoom-change="(z) => onZoomChange(g.id, z)"
           />
@@ -788,7 +786,6 @@ function cleanGpuName(name: string): string {
             :height="172"
             :ceiling="g.vramTotal || undefined"
             :ceiling-label="g.vramTotal ? `${formatBytes(g.vramTotal)} VRAM` : undefined"
-            :live="range === 'live'"
             :colors="['--ram']"
             @zoom-change="(z) => onZoomChange(g.id, z)"
           />
@@ -833,7 +830,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="172"
-            :live="range === 'live'"
             :colors="['--ok']"
             @zoom-change="(z) => onZoomChange('battery', z)"
           />
@@ -859,7 +855,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="172"
-            :live="range === 'live'"
             :colors="['--c4', '--cpu', '--gpu', '--ram']"
             @zoom-change="(z) => onZoomChange('power', z)"
           />
@@ -885,7 +880,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="172"
-            :live="range === 'live'"
             :colors="['--c4', '--c5', '--gpu', '--cpu']"
             @zoom-change="(z) => onZoomChange('temps', z)"
           />
@@ -911,7 +905,6 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="172"
-            :live="range === 'live'"
             :colors="['--ok', '--crit', '--muted']"
             @zoom-change="(z) => onZoomChange('services', z)"
           />
@@ -940,8 +933,8 @@ function cleanGpuName(name: string): string {
                 <span>Reset zoom</span>
               </button>
               <span v-if="currentDiskSpec" class="io-live num">
-                <span class="up">↑ {{ formatRate(lastVal(currentDiskSpec.series[0]?.key) ?? 0) }}</span>
-                <span class="down">↓ {{ formatRate(lastVal(currentDiskSpec.series[1]?.key) ?? 0) }}</span>
+                <span class="up">R {{ formatRate(lastVal(currentDiskSpec.series[0]?.key) ?? 0) }}</span>
+                <span class="down">W {{ formatRate(lastVal(currentDiskSpec.series[1]?.key) ?? 0) }}</span>
               </span>
             </div>
           </div>
@@ -956,9 +949,9 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="178"
-            mode="mirrored"
-            :live="range === 'live'"
             :colors="['--cpu', '--c4']"
+            :dashed-series="[1]"
+            :dual-stats="true"
             @zoom-change="(z) => onZoomChange('disk', z)"
           />
 
@@ -998,8 +991,8 @@ function cleanGpuName(name: string): string {
                 <span>Reset zoom</span>
               </button>
               <span v-if="currentNetSpec" class="io-live num">
-                <span class="net-in">↑ {{ formatRate(lastVal(currentNetSpec.series[0]?.key) ?? 0) }}</span>
-                <span class="net-out">↓ {{ formatRate(lastVal(currentNetSpec.series[1]?.key) ?? 0) }}</span>
+                <span class="net-in">In {{ formatRate(lastVal(currentNetSpec.series[0]?.key) ?? 0) }}</span>
+                <span class="net-out">Out {{ formatRate(lastVal(currentNetSpec.series[1]?.key) ?? 0) }}</span>
               </span>
             </div>
           </div>
@@ -1014,9 +1007,9 @@ function cleanGpuName(name: string): string {
             :band="band"
             :range="win"
             :height="178"
-            mode="mirrored"
-            :live="range === 'live'"
             :colors="['--ram', '--gpu']"
+            :dashed-series="[1]"
+            :dual-stats="true"
             @zoom-change="(z) => onZoomChange('net', z)"
           />
           <p v-else class="muted quiet-note">All network interfaces are currently idle (&lt; 1 KB/s).</p>

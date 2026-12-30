@@ -23,18 +23,17 @@ const props = withDefaults(
     range: [number, number]
     hoverTs?: number | null
     height?: number
-    mode?: 'area' | 'mirrored'
     ceiling?: number
     ceilingLabel?: string
-    live?: boolean
     colors?: string[]
+    dashedSeries?: number[]
+    dualStats?: boolean
     hideFooter?: boolean
   }>(),
   {
     hoverTs: null,
     height: 184,
-    mode: 'area',
-    live: false,
+    dualStats: false,
     hideFooter: false,
   },
 )
@@ -72,6 +71,10 @@ function seriesColor(i: number): string {
   return token.startsWith('--') ? css(token) : token
 }
 
+function isDashed(i: number): boolean {
+  return Boolean(props.dashedSeries?.includes(i))
+}
+
 function hexAlpha(color: string, alpha: number): string {
   if (color.startsWith('#') && (color.length === 7 || color.length === 4)) {
     const full =
@@ -106,7 +109,7 @@ const viewRange = computed<[number, number]>(() => zoom.value ?? props.range)
 
 const pad = computed(() => ({
   top: 10,
-  right: 56,
+  right: 58,
   bottom: 22,
   left: 6,
 }))
@@ -154,59 +157,44 @@ const yBounds = computed(() => {
     hi = 0
   }
 
-  if (props.mode === 'mirrored') {
-    const absMax = Math.max(Math.abs(lo), Math.abs(hi), 1024) * 1.15
-    const nt = niceTicks(props.spec.unit, 0, absMax, 2)
-    return { min: -nt.max, max: nt.max, ticks: [nt.max, nt.max / 2, 0, -nt.max / 2, -nt.max], mirroredMax: nt.max }
-  }
-
   if (props.ceiling && props.ceiling > 0) {
     const top = Math.max(props.ceiling, hi)
     const ticks = [0, top * 0.5, top]
-    return { min: 0, max: top, ticks, mirroredMax: 0 }
+    return { min: 0, max: top, ticks }
   }
 
   const maxWithHeadroom = props.spec.unit === 'pct' ? 100 : hi * 1.15
-  const nt = niceTicks(props.spec.unit, lo < 0 ? lo * 1.15 : 0, maxWithHeadroom, props.height < 150 ? 2 : 4)
-  return { ...nt, mirroredMax: 0 }
+  return niceTicks(props.spec.unit, lo < 0 ? lo * 1.15 : 0, maxWithHeadroom, props.height < 150 ? 2 : 4)
 })
 
-function yForArea(v: number): number {
+function yFor(v: number): number {
   const { min, max } = yBounds.value
   const span = Math.max(1e-6, max - min)
   const frac = (v - min) / span
   return pad.value.top + plotH.value * (1 - frac)
 }
 
-function yForMirrored(v: number, seriesIdx: number): number {
-  const max = Math.max(1e-6, yBounds.value.mirroredMax)
-  const mid = pad.value.top + plotH.value / 2
-  const half = plotH.value / 2
-  const mag = Math.min(1, Math.max(0, v) / max)
-  return seriesIdx % 2 === 0 ? mid - mag * half : mid + mag * half
-}
-
 const footerStats = computed(() => {
   const { ts, series } = aligned.value
   const [xMin, xMax] = viewRange.value
-  if (props.mode === 'mirrored' && series.length >= 2) {
+  if (props.dualStats && series.length >= 2) {
     const s0 = windowStats(ts, series[0].vals, series[0].peaks, xMin, xMax)
     const s1 = windowStats(ts, series[1].vals, series[1].peaks, xMin, xMax)
     return {
-      mirrored: true as const,
-      upLabel: series[0].label,
-      downLabel: series[1].label,
-      upAvg: s0.avg,
-      upPeak: s0.peak,
-      downAvg: s1.avg,
-      downPeak: s1.peak,
+      dual: true as const,
+      aLabel: series[0].label,
+      bLabel: series[1].label,
+      aAvg: s0.avg,
+      aPeak: s0.peak,
+      bAvg: s1.avg,
+      bPeak: s1.peak,
     }
   }
   const primaryIdx = series.findIndex((_, i) => !hidden.value.has(i))
   const s = series[primaryIdx >= 0 ? primaryIdx : 0]
   if (!s) return null
   const st = windowStats(ts, s.vals, s.peaks, xMin, xMax)
-  return { mirrored: false as const, ...st }
+  return { dual: false as const, ...st }
 })
 
 const activeHoverIndex = computed(() => {
@@ -231,6 +219,7 @@ const tooltipData = computed(() => {
       idx: i,
       label: s.label,
       color: seriesColor(i),
+      dashed: isDashed(i),
       val: s.vals[idx],
       peak: s.peaks?.[idx] ?? null,
     }))
@@ -296,7 +285,7 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, h)
 
-  const { top, right, left } = pad.value
+  const { top, left } = pad.value
   const pW = plotW.value
   const pH = plotH.value
   const [xMin, xMax] = viewRange.value
@@ -315,16 +304,11 @@ function draw() {
   ctx.textBaseline = 'middle'
 
   const yb = yBounds.value
-  const isMirrored = props.mode === 'mirrored'
 
   ctx.save()
-  ctx.strokeStyle = lineColor
   ctx.lineWidth = 1
-  ctx.setLineDash([2, 3])
   for (const tv of yb.ticks) {
-    const y = isMirrored
-      ? top + pH / 2 - (tv / Math.max(1e-6, yb.mirroredMax)) * (pH / 2)
-      : yForArea(tv)
+    const y = yFor(tv)
     if (y < top - 2 || y > top + pH + 2) continue
     ctx.beginPath()
     if (tv === 0) {
@@ -346,8 +330,8 @@ function draw() {
   }
   ctx.restore()
 
-  if (!isMirrored && props.spec.unit === 'pct') {
-    const y80 = Math.round(yForArea(80)) + 0.5
+  if (props.spec.unit === 'pct') {
+    const y80 = Math.round(yFor(80)) + 0.5
     ctx.save()
     ctx.strokeStyle = hexAlpha(warnColor, 0.28)
     ctx.lineWidth = 1
@@ -359,26 +343,13 @@ function draw() {
     ctx.restore()
   }
 
-  if (!isMirrored && props.ceiling && props.ceilingLabel) {
+  if (props.ceiling && props.ceilingLabel) {
     ctx.save()
     ctx.font = '10px ui-sans-serif, system-ui, sans-serif'
     ctx.fillStyle = faintColor
     ctx.textAlign = 'left'
     ctx.textBaseline = 'top'
     ctx.fillText(props.ceilingLabel, left + 4, top + 3)
-    ctx.restore()
-  }
-
-  if (isMirrored && aligned.value.series.length >= 2) {
-    ctx.save()
-    ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif'
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'top'
-    ctx.fillStyle = hexAlpha(seriesColor(0), 0.78)
-    ctx.fillText(`${aligned.value.series[0].label.toUpperCase()} ↑`, left + 4, top + 3)
-    ctx.textBaseline = 'bottom'
-    ctx.fillStyle = hexAlpha(seriesColor(1), 0.78)
-    ctx.fillText(`${aligned.value.series[1].label.toUpperCase()} ↓`, left + 4, top + pH - 3)
     ctx.restore()
   }
 
@@ -405,11 +376,12 @@ function draw() {
 
   const { ts, series } = aligned.value
   const visibleCount = series.filter((_, i) => !hidden.value.has(i)).length
-  const baseY = isMirrored ? top + pH / 2 : yForArea(Math.max(yb.min, 0))
+  const baseY = yFor(Math.max(yb.min, 0))
 
   series.forEach((s, idx) => {
     if (hidden.value.has(idx)) return
     const color = seriesColor(idx)
+    const dashed = isDashed(idx)
     const segments: { pts: Point[]; peaks: Point[] }[] = []
     let curPts: Point[] = []
     let curPeaks: Point[] = []
@@ -427,11 +399,11 @@ function draw() {
         continue
       }
       const x = xFor(t)
-      const y = isMirrored ? yForMirrored(v, idx) : yForArea(v)
+      const y = yFor(v)
       curPts.push({ x, y })
       if (s.peaks) {
         const pv = s.peaks[i] ?? v
-        curPeaks.push({ x, y: isMirrored ? yForMirrored(pv, idx) : yForArea(pv) })
+        curPeaks.push({ x, y: yFor(pv) })
       }
     }
     if (curPts.length) segments.push({ pts: curPts, peaks: curPeaks })
@@ -447,26 +419,21 @@ function draw() {
           ctx.lineTo(seg.pts[j].x, seg.pts[j].y)
         }
         ctx.closePath()
-        ctx.fillStyle = hexAlpha(color, 0.2)
+        ctx.fillStyle = hexAlpha(color, 0.18)
         ctx.fill()
 
         ctx.beginPath()
         traceMonotone(ctx, seg.peaks, true)
-        ctx.strokeStyle = hexAlpha(color, 0.48)
+        ctx.strokeStyle = hexAlpha(color, 0.45)
         ctx.lineWidth = 1
         ctx.setLineDash([2, 2])
         ctx.stroke()
         ctx.restore()
       }
 
-      if (seg.pts.length > 1 && (isMirrored || visibleCount <= 2)) {
-        const grad = isMirrored
-          ? idx % 2 === 0
-            ? ctx.createLinearGradient(0, top, 0, baseY)
-            : ctx.createLinearGradient(0, top + pH, 0, baseY)
-          : ctx.createLinearGradient(0, top, 0, top + pH)
-
-        const topAlpha = isMirrored ? 0.26 : visibleCount === 1 ? 0.24 : 0.14
+      if (seg.pts.length > 1 && !dashed && visibleCount <= 2) {
+        const grad = ctx.createLinearGradient(0, top, 0, top + pH)
+        const topAlpha = visibleCount === 1 ? 0.22 : 0.16
         grad.addColorStop(0, hexAlpha(color, topAlpha))
         grad.addColorStop(1, hexAlpha(color, 0.01))
 
@@ -491,6 +458,7 @@ function draw() {
         ctx.lineWidth = visibleCount > 4 ? 1.35 : 2
         ctx.lineJoin = 'round'
         ctx.lineCap = 'round'
+        if (dashed) ctx.setLineDash([2, 5])
         ctx.stroke()
       }
       ctx.restore()
@@ -531,10 +499,10 @@ function draw() {
       if (hidden.value.has(idx)) return
       const v = s.vals[hIdx]
       if (v === null || v === undefined || Number.isNaN(v)) return
-      const hy = isMirrored ? yForMirrored(v, idx) : yForArea(v)
+      const hy = yFor(v)
       const color = seriesColor(idx)
       ctx.beginPath()
-      ctx.arc(hx, hy, 4.2, 0, Math.PI * 2)
+      ctx.arc(hx, hy, 4, 0, Math.PI * 2)
       ctx.fillStyle = panelColor
       ctx.fill()
       ctx.lineWidth = 2
@@ -545,7 +513,6 @@ function draw() {
   }
 
   ctx.restore()
-  void right
 }
 
 function scheduleDraw() {
@@ -671,7 +638,7 @@ defineExpose({ resetZoom })
 
 <template>
   <div class="tchart">
-    <div v-if="spec.series.length > 1 && mode !== 'mirrored'" class="legend">
+    <div v-if="spec.series.length > 1" class="legend">
       <button
         v-for="(s, i) in spec.series"
         :key="s.key"
@@ -680,7 +647,7 @@ defineExpose({ resetZoom })
         :class="{ off: hidden.has(i) }"
         @click="toggleSeries(i)"
       >
-        <i class="leg-dot" :style="{ background: seriesColor(i) }"></i>
+        <i class="leg-line" :class="{ dashed: isDashed(i) }" :style="{ color: seriesColor(i) }"></i>
         <span>{{ s.label }}</span>
       </button>
     </div>
@@ -703,7 +670,7 @@ defineExpose({ resetZoom })
         <div class="tt-time num">{{ tooltipData.time }}</div>
         <div v-for="it in tooltipData.items" :key="it.idx" class="tt-row">
           <span class="tt-lbl">
-            <i class="tt-dot" :style="{ background: it.color }"></i>
+            <i class="leg-line" :class="{ dashed: it.dashed }" :style="{ color: it.color }"></i>
             <span>{{ it.label }}</span>
           </span>
           <span class="tt-val num">
@@ -717,20 +684,20 @@ defineExpose({ resetZoom })
     </div>
 
     <div v-if="!hideFooter && footerStats" class="stats num">
-      <template v-if="footerStats.mirrored">
+      <template v-if="footerStats.dual">
         <span class="st-item">
-          <i class="st-dot" :style="{ background: seriesColor(0) }"></i>
-          <span class="muted">{{ footerStats.upLabel }}</span>
-          <span>avg {{ formatUnit(spec.unit, footerStats.upAvg) || '—' }}</span>
+          <i class="leg-line" :class="{ dashed: isDashed(0) }" :style="{ color: seriesColor(0) }"></i>
+          <span class="muted">{{ footerStats.aLabel }}</span>
+          <span>avg {{ formatUnit(spec.unit, footerStats.aAvg) || '—' }}</span>
           <span class="faint">·</span>
-          <span>peak {{ formatUnit(spec.unit, footerStats.upPeak) || '—' }}</span>
+          <span>peak {{ formatUnit(spec.unit, footerStats.aPeak) || '—' }}</span>
         </span>
         <span class="st-item">
-          <i class="st-dot" :style="{ background: seriesColor(1) }"></i>
-          <span class="muted">{{ footerStats.downLabel }}</span>
-          <span>avg {{ formatUnit(spec.unit, footerStats.downAvg) || '—' }}</span>
+          <i class="leg-line" :class="{ dashed: isDashed(1) }" :style="{ color: seriesColor(1) }"></i>
+          <span class="muted">{{ footerStats.bLabel }}</span>
+          <span>avg {{ formatUnit(spec.unit, footerStats.bAvg) || '—' }}</span>
           <span class="faint">·</span>
-          <span>peak {{ formatUnit(spec.unit, footerStats.downPeak) || '—' }}</span>
+          <span>peak {{ formatUnit(spec.unit, footerStats.bPeak) || '—' }}</span>
         </span>
       </template>
       <template v-else>
@@ -759,7 +726,7 @@ defineExpose({ resetZoom })
 .leg-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 22px;
   padding: 0 8px;
   font-size: 11px;
@@ -781,11 +748,16 @@ defineExpose({ resetZoom })
   text-decoration: line-through;
 }
 
-.leg-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+.leg-line {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid currentColor;
   flex: none;
+}
+
+.leg-line.dashed {
+  border-top-style: dotted;
 }
 
 .canvas-wrap {
@@ -819,7 +791,7 @@ defineExpose({ resetZoom })
 
 .tooltip {
   position: absolute;
-  min-width: 148px;
+  min-width: 152px;
   padding: 8px 10px;
   background: var(--panel);
   border-radius: 8px;
@@ -854,13 +826,6 @@ defineExpose({ resetZoom })
   color: var(--muted);
 }
 
-.tt-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-
 .tt-val {
   font-weight: 600;
   color: var(--text);
@@ -891,12 +856,6 @@ defineExpose({ resetZoom })
 .st-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-}
-
-.st-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  gap: 6px;
 }
 </style>
