@@ -37,5 +37,6 @@ Vue 3 + TypeScript + Vite + uPlot single-page dashboard for Kite. Builds directl
 
 - Keep `formatPct(undefined)` / `formatBytes(undefined)` returning `'none'` in `src/lib/format.ts` (tested contract); render `—` in Vue templates for missing cells. [V]
 - Always run `npm run build` after UI edits so `internal/web/dist` stays in sync with `web/src/` before committing. [V]
+- `vite.config.ts` must configure `/api` proxy with `changeOrigin: false` (shorthand string targets default to `changeOrigin: true` in Vite, which rewrites `Host` to `127.0.0.1:8420` while keeping browser `Origin: http://localhost:5173`, causing `kite-hub`'s `sameOrigin` middleware to reject POST/DELETE with 403). [V]
 
 ### 2026-12-30 (UI/UX overhaul) — Upgraded design system, navigation shell, overview, detail workspace, modals, and charts [V: `npm test` 72/72 passed, `npm run build` clean, `npm run size` 73.2 KB / 150 KB, `lint.mjs --app` 0 FAIL]
