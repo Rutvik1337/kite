@@ -296,9 +296,9 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
       >
         <div class="fcard-head">
           <div class="fcard-id">
-            <span class="dot" :class="r.online ? 'on' : 'down'"></span>
             <span class="mname">{{ r.name }}</span>
             <span class="tag">{{ r.platform }}</span>
+            <span v-if="!r.online" class="tag">Offline</span>
             <span v-if="r.failedServices > 0" class="pill crit num">{{ r.failedServices }} failed</span>
           </div>
           <div class="fcard-right">
@@ -402,10 +402,10 @@ const barWidth = (v?: number) => `${Math.max(0, Math.min(100, v ?? 0))}%`
           <tr v-for="r in rows" :key="r.name" :class="{ off: !r.online }" @click="onRowClick($event, r.name)">
             <td class="name-cell">
               <a :href="machinePath(r.name)" class="machine-link">
-                <span class="dot" :class="r.online ? 'on' : 'down'"></span>
                 <span class="mname">{{ r.name }}</span>
               </a>
               <span class="tag">{{ r.platform }}</span>
+              <span v-if="!r.online" class="tag">Offline</span>
               <span v-if="r.failedServices > 0" class="pill crit num">{{ r.failedServices }} failed</span>
             </td>
             <template v-if="r.online">
@@ -813,22 +813,6 @@ tr.off {
 .machine-link:hover .mname {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dot.on {
-  background: var(--ok);
-}
-
-.dot.down {
-  background: var(--faint);
 }
 
 .tag {

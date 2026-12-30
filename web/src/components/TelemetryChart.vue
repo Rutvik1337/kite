@@ -495,26 +495,6 @@ function draw() {
       }
       ctx.restore()
     }
-
-    if (props.live && !zoom.value && idx === 0 && segments.length > 0) {
-      const lastSeg = segments[segments.length - 1]
-      const lastPt = lastSeg.pts[lastSeg.pts.length - 1]
-      if (lastPt && lastPt.x >= left && lastPt.x <= left + pW + 2) {
-        ctx.save()
-        ctx.beginPath()
-        ctx.arc(lastPt.x, lastPt.y, 6, 0, Math.PI * 2)
-        ctx.fillStyle = hexAlpha(color, 0.22)
-        ctx.fill()
-        ctx.beginPath()
-        ctx.arc(lastPt.x, lastPt.y, 3, 0, Math.PI * 2)
-        ctx.fillStyle = color
-        ctx.fill()
-        ctx.lineWidth = 1.5
-        ctx.strokeStyle = panelColor
-        ctx.stroke()
-        ctx.restore()
-      }
-    }
   })
 
   if (dragging.value) {
@@ -758,7 +738,6 @@ defineExpose({ resetZoom })
         <span class="st-pair"><span class="muted">Avg</span> <span>{{ formatUnit(spec.unit, footerStats.avg) || '—' }}</span></span>
         <span class="st-pair"><span class="muted">Peak</span> <span>{{ formatUnit(spec.unit, footerStats.peak) || '—' }}</span></span>
       </template>
-      <span class="drag-hint faint">Drag to zoom</span>
     </div>
   </div>
 </template>
@@ -919,16 +898,5 @@ defineExpose({ resetZoom })
   width: 6px;
   height: 6px;
   border-radius: 50%;
-}
-
-.drag-hint {
-  margin-left: auto;
-  font-size: 11px;
-}
-
-@media (max-width: 640px) {
-  .drag-hint {
-    display: none;
-  }
 }
 </style>

@@ -14,7 +14,7 @@ Vue 3 + TypeScript + Vite single-page dashboard for Kite with a custom HiDPI Can
 
 ### Shell & Styling
 - `src/theme.css` — Dark (default) and light CSS custom properties (`[data-theme='dark'|'light']`), neutral graphite/paper surface ramp, semantic status tokens (`--ok`, `--warn`, `--crit` + soft fills), shared button variants, `:disabled` and `:focus-visible` states, form controls, `<kbd>`, and reduced-motion rules. [V]
-- `src/App.vue` — Sticky 1400px-aligned header with Kite mark, SSE connection badge (`Live` / `Reconnecting`), icon theme toggle, account dropdown menu (`Change password`, `Sign out`, role badge), session boot indicator, view router (`login` / `overview` / `machine`), and tabular footer. [V]
+- `src/App.vue` — Sticky 1400px-aligned header with plain `Kite` wordmark, single live SSE indicator (`Live` / `Reconnecting`), icon theme toggle, account dropdown menu (`Change password`, `Sign out`, role badge), session boot indicator, view router (`login` / `overview` / `machine`), and tabular footer. [V]
 - `src/components/Icon.vue` — Inline 16x16 SVG icon set (`1.5px` stroke, zero external icon packages). [V]
 
 ### Telemetry Visualizations & Views
@@ -36,4 +36,4 @@ Vue 3 + TypeScript + Vite single-page dashboard for Kite with a custom HiDPI Can
 - Always run `npm run build` after UI edits so `internal/web/dist` stays in sync with `web/src/` before committing. [V]
 - `vite.config.ts` must keep `changeOrigin: false` on the `/api` proxy so Vite preserves `Host: localhost:5173` matching browser `Origin` for `kite-hub`'s `sameOrigin` guard. [V]
 
-### 2026-12-30 (Custom Canvas2D chart engine & telemetry layout rebuild) — Replaced uPlot charts with bespoke HiDPI Canvas2D `TelemetryChart`, added `CoreMatrix`, `StorageList`, mirrored I/O waves, flat-zero sensor folding, and adaptive Overview Cards/Table views [V: `npm test` passed, `npm run build` clean, `npm run size` under 150 KB, `go test ./internal/web/...` passed]
+### 2026-12-30 (Restrained chrome & accurate uptime) — Restored plain `Kite` wordmark, kept a single live green status dot in the navbar only, removed redundant section/KPI/card dots and header chips, formatted multi-day uptime with days/hours/minutes (`formatUptime`) [V: `npm test` 79/79 passed, `npm run build` clean, `npm run size` under 150 KB]

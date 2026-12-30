@@ -336,7 +336,6 @@ interface KpiCell {
   value: string
   sub?: string
   tone?: 'ok' | 'warn' | 'crit'
-  accent?: string
 }
 
 const kpis = computed<KpiCell[]>(() => {
@@ -354,7 +353,6 @@ const kpis = computed<KpiCell[]>(() => {
     value: cpuPct !== undefined ? formatPct(cpuPct) : '—',
     sub: cpuSub.join(' · ') || undefined,
     tone: level(cpuPct),
-    accent: 'var(--cpu)',
   })
 
   const mem = s.memory
@@ -364,7 +362,6 @@ const kpis = computed<KpiCell[]>(() => {
     value: mp !== undefined ? formatPct(mp) : '—',
     sub: mem && mem.total_bytes > 0 ? `${formatBytes(mem.used_bytes)} / ${formatBytes(mem.total_bytes)}` : undefined,
     tone: level(mp),
-    accent: 'var(--ram)',
   })
 
   const gpus = s.gpus ?? []
@@ -377,7 +374,6 @@ const kpis = computed<KpiCell[]>(() => {
       value: formatPct(top),
       sub: g0.name.replace(/\(R\)|\(TM\)/g, '').trim(),
       tone: level(top),
-      accent: 'var(--gpu)',
     })
   } else if (s.power?.platform_w !== undefined || s.power?.cpu_w !== undefined) {
     const w = s.power.platform_w ?? s.power.cpu_w
@@ -385,7 +381,6 @@ const kpis = computed<KpiCell[]>(() => {
       label: 'Power',
       value: formatWatts(w),
       sub: s.power.platform_w !== undefined ? 'Platform draw' : 'CPU package',
-      accent: 'var(--c4)',
     })
   } else if (s.system_temp_c !== undefined) {
     out.push({ label: 'System temp', value: `${Math.round(s.system_temp_c)}°C`, sub: 'Motherboard sensor' })
@@ -400,7 +395,6 @@ const kpis = computed<KpiCell[]>(() => {
           ? `${s.battery.state} · ${formatWatts(Math.abs(s.battery.watts))}`
           : s.battery.state,
       tone: s.battery.percent <= 15 ? 'crit' : s.battery.percent <= 25 ? 'warn' : 'ok',
-      accent: 'var(--ok)',
     })
   }
 
@@ -418,7 +412,6 @@ const kpis = computed<KpiCell[]>(() => {
       value: `${Math.round(fullest.pct)}%`,
       sub: `${formatBytes(fullest.used)} / ${formatBytes(fullest.total)}`,
       tone: level(fullest.pct),
-      accent: 'var(--c4)',
     })
   }
 
@@ -536,7 +529,6 @@ function cleanGpuName(name: string): string {
             <span>Machines</span>
           </a>
           <span class="slash">/</span>
-          <span class="dot" :class="machine?.online ? 'on' : 'down'"></span>
           <h1>{{ name }}</h1>
           <span v-if="machine && !machine.online" class="state-pill off">Offline</span>
         </div>
@@ -562,36 +554,23 @@ function cleanGpuName(name: string): string {
               :class="{ act: r === range, busy: loading && r === range }"
               :title="`Shortcut: ${i + 1}`"
             >
-              <i v-if="r === 'live' && range === 'live'" class="live-dot"></i>
-              <span>{{ r === 'live' ? 'Live' : r }}</span>
+              {{ r === 'live' ? 'Live' : r }}
             </a>
           </nav>
         </div>
       </div>
 
-      <p v-if="latest" class="meta muted num">
-        <span>{{ platformLabel(latest) }}</span>
-        <template v-if="latest.cpu?.model">
-          <span class="sep">·</span>
-          <span>{{ latest.cpu.model.replace(/\(R\)|\(TM\)/g, '') }}</span>
-        </template>
-        <template v-if="latest.uptime_sec">
-          <span class="sep">·</span>
-          <span>Up {{ formatUptime(latest.uptime_sec) }}</span>
-        </template>
-        <template v-if="latest.agent_version">
-          <span class="sep">·</span>
-          <span>Agent {{ latest.agent_version }}</span>
-        </template>
-      </p>
+      <ul v-if="latest" class="meta muted num">
+        <li>{{ platformLabel(latest) }}</li>
+        <li v-if="latest.cpu?.model">{{ latest.cpu.model.replace(/\(R\)|\(TM\)/g, '') }}</li>
+        <li v-if="latest.uptime_sec">Uptime {{ formatUptime(latest.uptime_sec) }}</li>
+        <li v-if="latest.agent_version">Agent {{ latest.agent_version }}</li>
+      </ul>
     </header>
 
     <section v-if="kpis.length" class="kpi-strip" :style="{ '--cols': kpis.length }">
       <div v-for="k in kpis" :key="k.label" class="kpi" :class="k.tone">
-        <span class="kpi-lbl muted">
-          <i v-if="k.accent" class="kpi-dot" :style="{ background: k.accent }"></i>
-          <span>{{ k.label }}</span>
-        </span>
+        <span class="kpi-lbl muted">{{ k.label }}</span>
         <strong class="kpi-val num">{{ k.value }}</strong>
         <span v-if="k.sub" class="kpi-sub muted num">{{ k.sub }}</span>
       </div>
@@ -619,10 +598,10 @@ function cleanGpuName(name: string): string {
           <div class="panel-head">
             <div class="panel-title">
               <h2>CPU</h2>
-              <span v-if="latest?.cpu?.freq_mhz" class="chip num">
+              <span v-if="latest?.cpu?.freq_mhz" class="inline-meta num">
                 {{ (latest.cpu.freq_mhz / 1000).toFixed(2) }} GHz
               </span>
-              <span v-if="latest?.cpu?.temp_c !== undefined" class="chip num">
+              <span v-if="latest?.cpu?.temp_c !== undefined" class="inline-meta num">
                 {{ Math.round(latest.cpu.temp_c) }}°C
               </span>
             </div>
@@ -695,7 +674,7 @@ function cleanGpuName(name: string): string {
           <div class="panel-head">
             <div class="panel-title">
               <h2>Memory</h2>
-              <span class="chip num">{{ Math.round(memPct) }}%</span>
+              <span class="inline-meta num">{{ Math.round(memPct) }}%</span>
             </div>
             <div class="panel-right">
               <button v-if="zoomedCharts['memory']" class="mini-btn" @click="resetChartZoom('memory')">
@@ -752,8 +731,8 @@ function cleanGpuName(name: string): string {
           <div class="panel-head">
             <div class="panel-title">
               <h2>{{ cleanGpuName(g.name) }}</h2>
-              <span v-if="g.tempC !== undefined" class="chip num">{{ Math.round(g.tempC) }}°C</span>
-              <span v-if="g.powerW !== undefined" class="chip num">{{ formatWatts(g.powerW) }}</span>
+              <span v-if="g.tempC !== undefined" class="inline-meta num">{{ Math.round(g.tempC) }}°C</span>
+              <span v-if="g.powerW !== undefined" class="inline-meta num">{{ formatWatts(g.powerW) }}</span>
             </div>
             <div class="panel-right">
               <button v-if="zoomedCharts[g.id]" class="mini-btn" @click="resetChartZoom(g.id)">
@@ -819,10 +798,10 @@ function cleanGpuName(name: string): string {
           <div class="panel-head">
             <div class="panel-title">
               <h2>Battery</h2>
-              <span v-if="latest?.battery?.state" class="chip" :class="{ ok: latest.battery.state === 'charging' }">
+              <span v-if="latest?.battery?.state" class="inline-meta">
                 {{ latest.battery.state }}
               </span>
-              <span v-if="latest?.battery?.watts && Math.abs(latest.battery.watts) > 0.05" class="chip num">
+              <span v-if="latest?.battery?.watts && Math.abs(latest.battery.watts) > 0.05" class="inline-meta num">
                 {{ formatWatts(Math.abs(latest.battery.watts)) }}
               </span>
             </div>
@@ -1011,7 +990,7 @@ function cleanGpuName(name: string): string {
                   {{ ns.id.slice(4) }}
                 </button>
               </div>
-              <span v-else-if="currentNetSpec" class="chip mono">{{ currentNetSpec.id.slice(4) }}</span>
+              <span v-else-if="currentNetSpec" class="inline-meta mono">{{ currentNetSpec.id.slice(4) }}</span>
             </div>
             <div class="panel-right">
               <button v-if="zoomedCharts['net']" class="mini-btn" @click="resetChartZoom('net')">
@@ -1212,22 +1191,6 @@ h1 {
   margin: 0;
 }
 
-.dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  display: inline-block;
-  flex: none;
-}
-
-.dot.on {
-  background: var(--ok);
-}
-
-.dot.down {
-  background: var(--faint);
-}
-
 .state-pill.off {
   font-size: 11px;
   font-weight: 500;
@@ -1265,7 +1228,6 @@ h1 {
 .seg a {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   height: 26px;
   padding: 0 11px;
   text-decoration: none;
@@ -1289,23 +1251,27 @@ h1 {
   opacity: 0.7;
 }
 
-.live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-}
-
 .meta {
+  list-style: none;
+  padding: 0;
   margin: 0;
   font-size: 13px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  row-gap: 4px;
+  column-gap: 16px;
   flex-wrap: wrap;
 }
 
-.sep {
+.meta li {
+  position: relative;
+  white-space: nowrap;
+}
+
+.meta li + li::before {
+  content: '·';
+  position: absolute;
+  left: -10px;
   color: var(--line-strong);
 }
 
@@ -1332,20 +1298,10 @@ h1 {
 }
 
 .kpi-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.kpi-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
 }
 
 .kpi-val {
@@ -1446,20 +1402,10 @@ h2 {
   margin: 0;
 }
 
-.chip {
-  font-size: 11px;
-  font-weight: 500;
+.inline-meta {
+  font-size: 12px;
+  font-weight: 400;
   color: var(--muted);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 1px 8px;
-}
-
-.chip.ok {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border-color: transparent;
 }
 
 .cur {

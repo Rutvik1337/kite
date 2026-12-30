@@ -105,10 +105,7 @@ const loggedIn = computed(() => route.value.name !== 'login' && Boolean(store.se
   <header class="top">
     <div class="top-inner">
       <div class="left">
-        <a href="#/" class="brand">
-          <span class="mark"><Icon name="kite" :size="16" /></span>
-          <span>Kite</span>
-        </a>
+        <a href="#/" class="brand">Kite</a>
         <span v-if="loggedIn" class="conn" :class="{ live: store.connected }">
           <i class="conn-dot"></i>
           {{ store.connected ? 'Live' : 'Reconnecting' }}
@@ -206,38 +203,19 @@ const loggedIn = computed(() => route.value.name !== 'login' && Boolean(store.se
 }
 
 .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
   font-weight: 600;
-  font-size: 15px;
-  letter-spacing: -0.01em;
+  font-size: 16px;
+  letter-spacing: -0.015em;
   text-decoration: none;
-}
-
-.mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  background: var(--raised);
-  border: 1px solid var(--line-strong);
-  color: var(--cpu);
 }
 
 .conn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 22px;
-  padding: 0 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--warn);
-  background: var(--warn-soft);
-  border-radius: 999px;
 }
 
 .conn-dot {
@@ -249,11 +227,11 @@ const loggedIn = computed(() => route.value.name !== 'login' && Boolean(store.se
 }
 
 .conn.live {
-  color: var(--ok);
-  background: var(--ok-soft);
+  color: var(--muted);
 }
 
 .conn.live .conn-dot {
+  background: var(--ok);
   animation: none;
 }
 
