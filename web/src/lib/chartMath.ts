@@ -213,5 +213,5 @@ export function formatAxisLabel(unit: Unit, v: number): string {
     if (unit === 'watts') return '0 W'
     return '0'
   }
-  return formatUnit(unit, Math.abs(v))
+  return formatUnit(unit, v)
 }

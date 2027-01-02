@@ -49,9 +49,12 @@ describe('chartMath', () => {
     expect(st.current).toBe(40)
   })
 
-  it('formatAxisLabel renders clean zero and absolute mirrored values', () => {
+  it('formatAxisLabel renders clean zero and preserves negative signs', () => {
     expect(formatAxisLabel('pct', 0)).toBe('0%')
     expect(formatAxisLabel('bps', 0)).toBe('0')
-    expect(formatAxisLabel('bps', -2048)).toBe('2.0 KB/s')
+    expect(formatAxisLabel('watts', 0)).toBe('0 W')
+    expect(formatAxisLabel('watts', -6.5)).toBe('-6.5 W')
+    expect(formatAxisLabel('watts', -10)).toBe('-10.0 W')
+    expect(formatAxisLabel('bps', -2048)).toBe('-2.0 KB/s')
   })
 })
